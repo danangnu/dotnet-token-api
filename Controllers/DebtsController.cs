@@ -173,7 +173,7 @@ public class DebtsController : ControllerBase
 
         // If your DebtCycleService has a method that accepts the debt list, use it.
         // Otherwise, adapt it to accept a list; passing the filtered edges is key.
-        var cycles = await _debtCycleService.DetectDebtCyclesAsync();
+        var cycles = await _debtCycleService.DetectDebtCyclesAsync(edges);
 
         return Ok(cycles);
     }
