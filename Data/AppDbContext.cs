@@ -90,92 +90,6 @@ public class AppDbContext : DbContext
     }
 
     /// <summary>
-    /// Runtime seed for debts so you can build multiple loops and cross edges easily.
-    /// Call this once on app startup AFTER users exist (and after migrations).
-    /// </summary>
-    public static void SeedDebts(AppDbContext context, int loopCount = 6, int usersPerLoop = 4)
-    {
-        if (context.Debts.Any(d => d.Tag == null)) return; // don't re-seed generic debts if they exist
-
-        var users = context.Users
-            .OrderBy(u => u.Id)
-            .ToList();
-
-        if (users.Count < loopCount * usersPerLoop) return;
-
-        var now = DateTime.UtcNow;
-        var debts = new List<Debt>();
-
-        // Create N loops of K users each
-        for (int l = 0; l < loopCount; l++)
-        {
-            var block = users.Skip(l * usersPerLoop).Take(usersPerLoop).ToList();
-            if (block.Count < usersPerLoop) break;
-
-            for (int i = 0; i < usersPerLoop; i++)
-            {
-                var from = block[i];
-                var to = block[(i + 1) % usersPerLoop];
-                debts.Add(new Debt
-                {
-                    FromUserId = from.Id,
-                    ToUserId = to.Id,
-                    Amount = 100 + (l * 15) + (i * 7),
-                    CreatedAt = now,
-                    Tag = null // generic / untagged dataset
-                });
-            }
-        }
-
-        // Cross-edges between loops to make the graph interesting
-        for (int i = 0; i < loopCount; i++)
-        {
-            var fromIdx = (i * usersPerLoop) % users.Count;
-            var toIdx = ((i + 1) * usersPerLoop + 1) % users.Count;
-            debts.Add(new Debt
-            {
-                FromUserId = users[fromIdx].Id,
-                ToUserId = users[toIdx].Id,
-                Amount = 40 + i * 10,
-                CreatedAt = DateTime.UtcNow,
-                Tag = null
-            });
-        }
-
-        // A few random extra edges
-        var rnd = new Random();
-        for (int i = 0; i < loopCount * 2; i++)
-        {
-            var a = users[rnd.Next(users.Count)];
-            var b = users[rnd.Next(users.Count)];
-            if (a.Id == b.Id) continue;
-
-            debts.Add(new Debt
-            {
-                FromUserId = a.Id,
-                ToUserId = b.Id,
-                Amount = rnd.Next(30, 250),
-                CreatedAt = DateTime.UtcNow.AddMinutes(-rnd.Next(0, 5000)),
-                Tag = null
-            });
-        }
-
-        context.Debts.AddRange(debts);
-        context.SaveChanges();
-
-        var activities = debts.Select(d => new DebtActivity
-        {
-            DebtId = d.Id,
-            Action = "Issued",
-            Timestamp = now,
-            PerformedBy = "system-seed"
-        }).ToList();
-
-        context.DebtActivities.AddRange(activities);
-        context.SaveChanges();
-    }
-
-    /// <summary>
     /// Runtime seed for tokens to simulate trading/transfer behavior.
     /// </summary>
     public static void SeedTokens(AppDbContext context, int tokenCount = 120)
@@ -218,70 +132,76 @@ public class AppDbContext : DbContext
         context.SaveChanges();
     }
 
-    /// <summary>
-    /// Seed a labeled “BeforeOffset” dataset (circular/raw) and a labeled “AfterOffset” dataset (netted).
-    /// Useful for visual comparisons in the UI and demos.
-    /// </summary>
-    public static void SeedBeforeAndAfterOffset(AppDbContext context)
-    {
-        // avoid reseeding the scenario if either tag already exists
-        if (context.Debts.Any(d => d.Tag == "BeforeOffset" || d.Tag == "AfterOffset"))
-            return;
 
-        var users = context.Users.OrderBy(u => u.Id).Take(6).ToList(); // use the first 6 users
-        if (users.Count < 3) return;
+    // Call this at startup after EnsureDemoUsers(context, 60):
+    public static void SeedShowcaseOffsetExamples(AppDbContext context)
+    {
+        if (context.Debts.Any(d => d.Remarks == "SHOWCASE-A")) return; // idempotent
+
+        // Build 2 big cycles of 10 users each; one edge is larger so netting yields ONE final payment.
+        // Group A: users 11..20
+        var A = context.Users.OrderBy(u => u.Id).Skip(10).Take(10).ToList(); // 11..20
+        // Group B: users 21..30
+        var B = context.Users.OrderBy(u => u.Id).Skip(20).Take(10).ToList(); // 21..30
 
         var now = DateTime.UtcNow;
+        var debts = new List<Debt>();
 
-        // --- BEFORE OFFSET (contains a loop and a short chain) ---
-        var before = new List<Debt>
+        // CASE A: ring where every edge is 100, except last edge is 250
+        // Result after netting: a single payment of 150 from predecessor of the big edge.
+        for (int i = 0; i < A.Count; i++)
         {
-            // Loop: user1 → user2 → user3 → user1
-            new Debt { FromUserId = users[0].Id, ToUserId = users[1].Id, Amount = 100, CreatedAt = now, Tag = "BeforeOffset" },
-            new Debt { FromUserId = users[1].Id, ToUserId = users[2].Id, Amount = 120, CreatedAt = now, Tag = "BeforeOffset" },
-            new Debt { FromUserId = users[2].Id, ToUserId = users[0].Id, Amount =  80, CreatedAt = now, Tag = "BeforeOffset" },
+            var from = A[i].Id;
+            var to = A[(i + 1) % A.Count].Id;
+            var amt = (i == A.Count - 1) ? 250 : 100; // the “bump”
+            debts.Add(new Debt { FromUserId = from, ToUserId = to, Amount = amt, CreatedAt = now, IsSettled = false, Remarks = "SHOWCASE-A" });
+        }
 
-            // Chain: user4 → user5 → user6
-            new Debt { FromUserId = users[3].Id, ToUserId = users[4].Id, Amount = 200, CreatedAt = now, Tag = "BeforeOffset" },
-            new Debt { FromUserId = users[4].Id, ToUserId = users[5].Id, Amount = 150, CreatedAt = now, Tag = "BeforeOffset" }
-        };
-        context.Debts.AddRange(before);
+        // CASE B: mixed ring: 8 edges of 200, one of 50, last of 350 → nets to a single payment
+        var patternB = new int[B.Count];
+        for (int i = 0; i < B.Count; i++) patternB[i] = 200;
+        patternB[3] = 50;
+        patternB[B.Count - 1] = 350;
+        for (int i = 0; i < B.Count; i++)
+        {
+            var from = B[i].Id;
+            var to = B[(i + 1) % B.Count].Id;
+            debts.Add(new Debt { FromUserId = from, ToUserId = to, Amount = patternB[i], CreatedAt = now, IsSettled = false, Remarks = "SHOWCASE-B" });
+        }
+
+        context.Debts.AddRange(debts);
         context.SaveChanges();
 
-        // --- AFTER OFFSET (netted results) ---
-        // Loop netting example yields user1 → user2 : 20
-        // Chain netting example yields user4 → user6 : 50
-        var after = new List<Debt>
-        {
-            new Debt { FromUserId = users[0].Id, ToUserId = users[1].Id, Amount = 20,  CreatedAt = now, Tag = "AfterOffset" },
-            new Debt { FromUserId = users[3].Id, ToUserId = users[5].Id, Amount = 50,  CreatedAt = now, Tag = "AfterOffset" }
-        };
-        context.Debts.AddRange(after);
-        context.SaveChanges();
-
-        // Activities to label provenance in timeline
-        var acts = before.Select(d => new DebtActivity
+        // activity log
+        var acts = debts.Select(d => new DebtActivity
         {
             DebtId = d.Id,
             Action = "Issued",
             Timestamp = now,
             PerformedBy = "system-seed"
-        }).ToList();
-
-        acts.AddRange(after.Select(d => new DebtActivity
-        {
-            DebtId = d.Id,
-            Action = "OffsetResult",
-            Timestamp = now,
-            PerformedBy = "system-seed"
-        }));
-
+        });
         context.DebtActivities.AddRange(acts);
         context.SaveChanges();
     }
 
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Debt>(eb =>
+        {
+            eb.Property(d => d.Amount).HasColumnType("decimal(18,2)");
+            eb.Property(d => d.PaidAmount).HasColumnType("decimal(18,2)");
+            eb.HasIndex(d => new { d.FromUserId, d.ToUserId, d.IsSettled });
+            eb.HasOne(d => d.FromUser)
+            .WithMany()
+            .HasForeignKey(d => d.FromUserId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+            eb.HasOne(d => d.ToUser)
+            .WithMany()
+            .HasForeignKey(d => d.ToUserId)
+            .OnDelete(DeleteBehavior.Restrict);
+        });
         base.OnModelCreating(modelBuilder);
         Seed(modelBuilder);
     }

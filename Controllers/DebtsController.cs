@@ -48,6 +48,17 @@ public class DebtsController : ControllerBase
     // =========================================================
 
     [Authorize(Roles = "Admin")]
+    [HttpGet("admin/offset-preview")]
+    public async Task<IActionResult> OffsetPreview([FromQuery] int max = 3)
+    {
+        var previews = await _debtCycleService.PreviewOffsetAsync(null, max);
+        return Ok(previews);
+    }
+    // (Optional) still keep your existing /debts/cycles and /debts/offset-cycles endpoints.
+    // For the demo to remain READ-ONLY, prefer the preview endpoint above.
+
+
+    [Authorize(Roles = "Admin")]
     [HttpGet("admin/all")]
     public async Task<ActionResult<IEnumerable<Debt>>> GetAllDebts_Admin()
     {
@@ -157,7 +168,7 @@ public class DebtsController : ControllerBase
 
         // Optional tag filter
         if (!string.IsNullOrWhiteSpace(tag))
-            q = q.Where(d => d.Tag == tag);
+            q = q.Where(d => d.Remarks == tag);
 
         // Optional scope filter (non-admins default to "my" if requested "all")
         if (string.Equals(scope, "my", StringComparison.OrdinalIgnoreCase) || !IsAdmin())
@@ -168,7 +179,7 @@ public class DebtsController : ControllerBase
         }
 
         var edges = await q
-            .Select(d => new { d.FromUserId, d.ToUserId, d.Amount })
+            .Select(d => new DebtCycleService.DebtEdge { FromUserId = d.FromUserId, ToUserId = d.ToUserId, Amount = (decimal)d.Amount })
             .ToListAsync();
 
         // If your DebtCycleService has a method that accepts the debt list, use it.
